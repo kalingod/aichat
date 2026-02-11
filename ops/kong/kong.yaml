@@ -1,0 +1,18 @@
+_format_version: "3.0"
+_transform: true
+
+services:
+  - name: agenthub-api
+    url: http://agenthub-api:8080
+    routes:
+      - name: agenthub-api-route
+        paths:
+          - /v1
+        strip_path: false
+
+plugins:
+  - name: rate-limiting
+    route: agenthub-api-route
+    config:
+      minute: 300
+      policy: local

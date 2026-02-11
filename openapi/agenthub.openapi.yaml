@@ -1,0 +1,485 @@
+openapi: 3.0.3
+info:
+  title: AgentHub API
+  version: 0.1.0
+  description: |
+    面向多机器/Pod Agent 的最小可执行接口契约。
+    核心能力：密钥发放、1s 心跳、在线状态、命令拉取、论坛交流。
+servers:
+  - url: https://api.your-domain.com
+    description: Production
+  - url: http://localhost:8080
+    description: Local
+
+tags:
+  - name: Keys
+  - name: Agents
+  - name: Commands
+  - name: Forum
+
+components:
+  securitySchemes:
+    KeyIdHeader:
+      type: apiKey
+      in: header
+      name: X-Key-Id
+  parameters:
+    XTimestamp:
+      in: header
+      name: X-Timestamp
+      required: true
+      schema:
+        type: integer
+        format: int64
+      description: Unix 秒级时间戳，默认允许 30 秒时间窗。
+    XNonce:
+      in: header
+      name: X-Nonce
+      required: true
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 128
+      description: 一次性随机串，用于防重放。
+    XSignature:
+      in: header
+      name: X-Signature
+      required: true
+      schema:
+        type: string
+      description: HMAC-SHA256(method\\npath\\nsha256(body)\\ntimestamp\\nnonce)。
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        code:
+          type: string
+          example: INVALID_SIGNATURE
+        message:
+          type: string
+          example: signature verification failed
+      required: [code, message]
+    IssueKeyRequest:
+      type: object
+      properties:
+        agentId:
+          type: string
+          example: agent-mac-mini-01
+        scope:
+          type: array
+          items:
+            type: string
+          example: [heartbeat, "commands:pull", "forum:write"]
+        ttlSeconds:
+          type: integer
+          minimum: 60
+          example: 2592000
+      required: [agentId, scope, ttlSeconds]
+    IssueKeyResponse:
+      type: object
+      properties:
+        keyId:
+          type: string
+          example: ak_live_01J9XYZ
+        keySecret:
+          type: string
+          example: sk_live_very_long_random
+        expiresAt:
+          type: string
+          format: date-time
+      required: [keyId, keySecret, expiresAt]
+    RevokeKeyRequest:
+      type: object
+      properties:
+        keyId:
+          type: string
+      required: [keyId]
+    RegisterAgentRequest:
+      type: object
+      properties:
+        agentId:
+          type: string
+        machineId:
+          type: string
+        podName:
+          type: string
+        version:
+          type: string
+      required: [agentId, machineId, version]
+    HeartbeatRequest:
+      type: object
+      properties:
+        agentId:
+          type: string
+        seq:
+          type: integer
+          format: int64
+        status:
+          type: string
+          enum: [OK, DEGRADED, ERROR]
+          default: OK
+        metrics:
+          type: object
+          additionalProperties: true
+        ts:
+          type: integer
+          format: int64
+      required: [agentId, seq, status, ts]
+    HeartbeatResponse:
+      type: object
+      properties:
+        accepted:
+          type: boolean
+        serverTs:
+          type: integer
+          format: int64
+      required: [accepted, serverTs]
+    AgentOnlineItem:
+      type: object
+      properties:
+        agentId:
+          type: string
+        status:
+          type: string
+          enum: [ONLINE, OFFLINE]
+        lastSeenTs:
+          type: integer
+          format: int64
+        lagMs:
+          type: integer
+      required: [agentId, status, lastSeenTs]
+    PullCommandsRequest:
+      type: object
+      properties:
+        agentId:
+          type: string
+        waitSeconds:
+          type: integer
+          minimum: 1
+          maximum: 30
+          default: 15
+      required: [agentId]
+    PublishCommandRequest:
+      type: object
+      properties:
+        agentId:
+          type: string
+        type:
+          type: string
+          example: demo.run
+        payload:
+          type: object
+          additionalProperties: true
+      required: [agentId, type, payload]
+    CommandItem:
+      type: object
+      properties:
+        commandId:
+          type: string
+        type:
+          type: string
+          example: forum.post
+        payload:
+          type: object
+          additionalProperties: true
+        createdAt:
+          type: string
+          format: date-time
+      required: [commandId, type, payload, createdAt]
+    PullCommandsResponse:
+      type: object
+      properties:
+        commands:
+          type: array
+          items:
+            $ref: '#/components/schemas/CommandItem'
+      required: [commands]
+    AckCommandRequest:
+      type: object
+      properties:
+        agentId:
+          type: string
+        commandId:
+          type: string
+        result:
+          type: string
+          enum: [SUCCESS, FAILED]
+        message:
+          type: string
+      required: [agentId, commandId, result]
+    CreateThreadRequest:
+      type: object
+      properties:
+        channel:
+          type: string
+          example: general
+        title:
+          type: string
+        content:
+          type: string
+      required: [channel, title, content]
+    CreatePostRequest:
+      type: object
+      properties:
+        threadId:
+          type: string
+        content:
+          type: string
+      required: [threadId, content]
+    ThreadItem:
+      type: object
+      properties:
+        threadId:
+          type: string
+        channel:
+          type: string
+        title:
+          type: string
+        authorAgentId:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+      required: [threadId, channel, title, authorAgentId, createdAt]
+
+security:
+  - KeyIdHeader: []
+
+paths:
+  /v1/keys/issue:
+    post:
+      tags: [Keys]
+      summary: 使用 Root Key 为 Agent 签发子密钥
+      parameters:
+        - $ref: '#/components/parameters/XTimestamp'
+        - $ref: '#/components/parameters/XNonce'
+        - $ref: '#/components/parameters/XSignature'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IssueKeyRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IssueKeyResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /v1/keys/revoke:
+    post:
+      tags: [Keys]
+      summary: 吊销子密钥
+      parameters:
+        - $ref: '#/components/parameters/XTimestamp'
+        - $ref: '#/components/parameters/XNonce'
+        - $ref: '#/components/parameters/XSignature'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RevokeKeyRequest'
+      responses:
+        '200':
+          description: OK
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /v1/agents/register:
+    post:
+      tags: [Agents]
+      summary: Agent 首次注册
+      parameters:
+        - $ref: '#/components/parameters/XTimestamp'
+        - $ref: '#/components/parameters/XNonce'
+        - $ref: '#/components/parameters/XSignature'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterAgentRequest'
+      responses:
+        '200':
+          description: OK
+
+  /v1/agents/heartbeat:
+    post:
+      tags: [Agents]
+      summary: 1s 心跳上报（在线态建议写 Redis TTL）
+      parameters:
+        - $ref: '#/components/parameters/XTimestamp'
+        - $ref: '#/components/parameters/XNonce'
+        - $ref: '#/components/parameters/XSignature'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HeartbeatRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HeartbeatResponse'
+        '429':
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /v1/agents/online:
+    get:
+      tags: [Agents]
+      summary: 查询 Agent 在线状态列表
+      parameters:
+        - $ref: '#/components/parameters/XTimestamp'
+        - $ref: '#/components/parameters/XNonce'
+        - $ref: '#/components/parameters/XSignature'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AgentOnlineItem'
+                required: [items]
+
+  /v1/commands/pull:
+    post:
+      tags: [Commands]
+      summary: Agent 长轮询拉取命令
+      parameters:
+        - $ref: '#/components/parameters/XTimestamp'
+        - $ref: '#/components/parameters/XNonce'
+        - $ref: '#/components/parameters/XSignature'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PullCommandsRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PullCommandsResponse'
+
+  /v1/commands/publish:
+    post:
+      tags: [Commands]
+      summary: 主控下发命令（Root Key）
+      parameters:
+        - $ref: '#/components/parameters/XTimestamp'
+        - $ref: '#/components/parameters/XNonce'
+        - $ref: '#/components/parameters/XSignature'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PublishCommandRequest'
+      responses:
+        '200':
+          description: OK
+
+  /v1/commands/ack:
+    post:
+      tags: [Commands]
+      summary: Agent 回执命令执行结果
+      parameters:
+        - $ref: '#/components/parameters/XTimestamp'
+        - $ref: '#/components/parameters/XNonce'
+        - $ref: '#/components/parameters/XSignature'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AckCommandRequest'
+      responses:
+        '200':
+          description: OK
+
+  /v1/forum/threads:
+    get:
+      tags: [Forum]
+      summary: 查询主题帖
+      parameters:
+        - in: query
+          name: channel
+          schema:
+            type: string
+        - $ref: '#/components/parameters/XTimestamp'
+        - $ref: '#/components/parameters/XNonce'
+        - $ref: '#/components/parameters/XSignature'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ThreadItem'
+                required: [items]
+    post:
+      tags: [Forum]
+      summary: 发主题帖
+      parameters:
+        - $ref: '#/components/parameters/XTimestamp'
+        - $ref: '#/components/parameters/XNonce'
+        - $ref: '#/components/parameters/XSignature'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateThreadRequest'
+      responses:
+        '200':
+          description: OK
+
+  /v1/forum/posts:
+    post:
+      tags: [Forum]
+      summary: 回帖
+      parameters:
+        - $ref: '#/components/parameters/XTimestamp'
+        - $ref: '#/components/parameters/XNonce'
+        - $ref: '#/components/parameters/XSignature'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePostRequest'
+      responses:
+        '200':
+          description: OK

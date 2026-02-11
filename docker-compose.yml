@@ -1,0 +1,117 @@
+name: agenthub
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: agenthub-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: agenthub
+      POSTGRES_USER: agenthub
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-agenthub_dev_pwd}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agenthub -d agenthub"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: agenthub-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  nats:
+    image: nats:2.10-alpine
+    container_name: agenthub-nats
+    restart: unless-stopped
+    command: ["-js", "-m", "8222"]
+    ports:
+      - "${NATS_CLIENT_PORT:-4222}:4222"
+      - "${NATS_MONITOR_PORT:-8222}:8222"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8222/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  agenthub-api:
+    build:
+      context: .
+      dockerfile: agenthub-api/Dockerfile
+    image: agenthub-api:local
+    container_name: agenthub-api
+    restart: unless-stopped
+    environment:
+      APP_ENV: prod
+      APP_PORT: 8080
+      DATABASE_URL: postgres://agenthub:${POSTGRES_PASSWORD:-agenthub_dev_pwd}@postgres:5432/agenthub?sslmode=disable
+      REDIS_ADDR: redis:6379
+      NATS_URL: nats://nats:4222
+      # 仅示例，生产请改为安全随机值并使用密钥管理。
+      ROOT_KEY_ID: root-main
+      ROOT_KEY_SECRET: ${ROOT_KEY_SECRET:-replace_with_very_long_random_string}
+      HMAC_TIME_WINDOW_SEC: 30
+      HEARTBEAT_TTL_SEC: 3
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+    ports:
+      - "${AGENTHUB_API_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  # 可选：统一网关（鉴权、限流、审计）
+  kong:
+    image: kong:3.7
+    container_name: agenthub-kong
+    restart: unless-stopped
+    profiles: ["enhanced-security"]
+    environment:
+      KONG_DATABASE: "off"
+      KONG_DECLARATIVE_CONFIG: /kong/declarative/kong.yaml
+      KONG_PROXY_ACCESS_LOG: /dev/stdout
+      KONG_ADMIN_ACCESS_LOG: /dev/stdout
+      KONG_PROXY_ERROR_LOG: /dev/stderr
+      KONG_ADMIN_ERROR_LOG: /dev/stderr
+      KONG_ADMIN_LISTEN: 0.0.0.0:8001
+    volumes:
+      - ./ops/kong/kong.yaml:/kong/declarative/kong.yaml:ro
+    ports:
+      - "8000:8000"
+      - "8001:8001"
+    depends_on:
+      - agenthub-api
+
+  # 可选：统一身份（人类用户/服务账号）
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0
+    container_name: agenthub-keycloak
+    restart: unless-stopped
+    profiles: ["enhanced-security"]
+    command: ["start-dev", "--http-port=8081"]
+    environment:
+      KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN:-admin}
+      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin}
+    ports:
+      - "8081:8081"
+
+volumes:
+  pgdata:
+  redisdata:
